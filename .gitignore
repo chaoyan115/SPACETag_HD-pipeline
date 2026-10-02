@@ -4,3 +4,5 @@ logs/
 .snakemake/
 .RData
 .Rhistory
+__pycache__/
+*.pyc

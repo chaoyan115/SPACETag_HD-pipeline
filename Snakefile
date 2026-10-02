@@ -6,8 +6,48 @@ BIN_STR  = f"{int(BIN_SIZE):03d}um"
 FULL_ID  = f"{config['spaceranger_id']}_{BIN_STR}"
 SPACERANGER_OUTS = os.path.join(config["fastq_folder"], FULL_ID)
 
-seg_path  = config.get("segmentation_file")
-SEG_PARAMS = f"--custom-segmentation-file={seg_path} --nucleus-expansion-distance-micron=20" if seg_path else ""
+SCRIPTS = os.path.join(workflow.basedir, "scripts")
+
+# ── Site tools ─────────────────────────────────────────────────────────────────
+# Every tool can be set in the config. Without a setting, the NYGC cluster location is used when it
+# exists, and otherwise the tool is taken from PATH, so the same Snakefile runs unchanged elsewhere.
+def _site(key, nygc, fallback):
+    return config.get(key) or (nygc if os.path.exists(nygc.split()[0]) else fallback)
+
+_MM = "/gpfs/commons/home/cyan/.local/bin/micromamba"
+_MM_RUN = f"MAMBA_ROOT_PREFIX=/gpfs/commons/home/cyan/miniconda3 {_MM} run -n"
+CUTADAPT = _site("cutadapt", "/gpfs/commons/home/cyan/miniconda3/envs/spatial_multiome/bin/cutadapt", "cutadapt")
+FASTQC   = _site("fastqc",   "/gpfs/commons/home/cyan/miniconda3/envs/spatial_multiome/bin/fastqc",   "fastqc")
+# Command that puts `spaceranger` on PATH (empty = it already is). Space Ranger 4.0.1 was used.
+SPACERANGER_SETUP = config.get("spaceranger_setup",
+    "source /etc/profile.d/modules.sh; module load spaceranger/4.0.1" if os.path.exists("/etc/profile.d/modules.sh") else "true")
+QC_PYTHON       = config.get("qc_python")       or (f"{_MM_RUN} sctm python"     if os.path.exists(_MM) else "python3")
+CELLPOSE_PYTHON = config.get("cellpose_python") or (f"{_MM_RUN} cellpose python" if os.path.exists(_MM) else "python3")
+
+# ── Nucleus segmentation ───────────────────────────────────────────────────────
+# Two ways to give Space Ranger a nucleus mask:
+#   segmentation_file: <mask>   a mask you already have (image: must be the image it was made on)
+#   segment: true               make one here with the MOUSE BRAIN Cellpose-SAM preset. The rule also
+#                               writes the matching Space Ranger image, so `image:` is ignored.
+# With neither, Space Ranger runs without cell segmentation.
+DO_SEG  = bool(config.get("segment", False))
+SEG_CFG = config.get("segmentation") or {}
+if DO_SEG:
+    if SEG_CFG.get("preset", "mouse_brain") != "mouse_brain":
+        raise ValueError("segmentation.preset: only 'mouse_brain' exists. The parameters were chosen on mouse "
+                         "brain H&E and are not validated for other tissues; supply your own mask with "
+                         "segmentation_file instead.")
+    if not SEG_CFG.get("he_image"):
+        raise ValueError("segment: true needs segmentation.he_image (the .ims pyramid or full-resolution H&E image)")
+    SEG_DIR   = SEG_CFG.get("outdir") or os.path.join(config["fastq_folder"], f"{config['spaceranger_id']}_nuclei_segmentation")
+    SEG_MASK  = os.path.join(SEG_DIR, "nuclei_mask.npy")
+    SEG_IMAGE = os.path.join(SEG_DIR, "spaceranger-ready.jpg")
+    seg_path, SR_IMAGE = SEG_MASK, SEG_IMAGE
+else:
+    seg_path, SR_IMAGE = config.get("segmentation_file"), config["image"]
+# Each 2 um barcode is assigned to the closest nucleus up to this distance (um).
+EXPANSION  = config.get("nucleus_expansion_um", 20)
+SEG_PARAMS = f"--custom-segmentation-file={seg_path} --nucleus-expansion-distance-micron={EXPANSION}" if seg_path else ""
 
 # ── Optional in-pipeline trimming (Illumina now / Ultima option retained) ───────
 # Backward-compatible: configs without these keys default to no-trim, so existing
@@ -17,13 +57,41 @@ DO_TRIM          = bool(config.get("trim", False))
 RAW_FASTQ_FOLDER = config.get("raw_fastq_folder", "")
 TRIM_SENTINEL    = os.path.join(config["fastq_folder"], ".trim_complete")
 
-# cutadapt 3' adapters are applied to R2 (genomic read) only; R1 is the spatial barcode.
-# poly-A/T written as literal 9-mers (== cutadapt 'A{9}') to avoid any brace ambiguity in the shell.
-ILLUMINA_ADAPTERS = "-A 'CTGTCTCTTATACACATCT;o=6' -A 'AGATCGGAAGAGCGTCGTGTAGGGAAAGAGTGT;o=6' -A 'AAAAAAAAA'"
-ULTIMA_ADAPTERS   = "-A 'AGATGTGTATAAGAGACAG;o=6' -A 'ACACTCTTTCCCTACACGACGCTCTTCCGATCT;o=6' -A 'TTTTTTTTT'"
-ADAPTER_ARGS = ULTIMA_ADAPTERS if PLATFORM == "ultima" else ILLUMINA_ADAPTERS
-CUTADAPT = "/gpfs/commons/home/cyan/miniconda3/envs/spatial_multiome/bin/cutadapt"
-FASTQC   = "/gpfs/commons/home/cyan/miniconda3/envs/spatial_multiome/bin/fastqc"
+# ── Trimming recipe ────────────────────────────────────────────────────────────
+# R1 is the spatial barcode + UMI and must NEVER be trimmed: a 3'-trimmed R1 loses the UMI and then
+# the barcode, and Space Ranger rejects the read as an invalid barcode.
+#
+# trim_mode: "r2_only" (default). Two cutadapt passes, so that no trimming option ever sees R1:
+#     pass 1  R2 alone, single-end: adapters + quality trimming, -m 0 so no read is dropped and
+#             R2 stays in the same order as R1.
+#     pass 2  raw R1 + trimmed R2: length filter only (r1_min_length:r2_min_length).
+#   A single paired call cannot do this. Per cutadapt's help, `-q` is "applied to both reads if
+#   data is paired" and `--nextseq-trim` acts on each read, so the one-pass recipe below
+#   3'-trimmed R1 (8.15% of R1 came out shorter than 43 nt on a NovaSeq X library).
+#
+# trim_mode: "legacy_paired". The original one-pass recipe (--minimum-length 28:50, paired
+#   -q 0,15 --nextseq-trim=20), kept verbatim ONLY to reproduce libraries processed before
+#   2026-08. Do not use it for new data.
+#
+# --nextseq-trim=20 corrects the dark-G artefact of 2-channel Illumina chemistry (NovaSeq,
+# NextSeq, MiSeq i100). It is NOT applied to Ultima reads in r2_only mode: Ultima is flow-based
+# and has no dark-G mode.
+TRIM_MODE = config.get("trim_mode", "r2_only")
+if TRIM_MODE not in ("r2_only", "legacy_paired"):
+    raise ValueError(f"trim_mode must be 'r2_only' or 'legacy_paired', got {TRIM_MODE!r}")
+# Illumina Visium HD R1 is exactly 43 nt, so 43 acts as a tripwire. The Ultima R1 length has not
+# been validated with this recipe, so the earlier floor of 28 is kept as its default.
+R1_MIN = int(config.get("r1_min_length", 28 if PLATFORM == "ultima" else 43))
+R2_MIN = int(config.get("r2_min_length", 30))
+NEXTSEQ = "" if PLATFORM == "ultima" else "--nextseq-trim=20"
+
+# 3' adapters of R2 (the genomic read). poly-A/T written as literal 9-mers (== cutadapt 'A{9}')
+# to avoid any brace ambiguity in the shell.
+ILLUMINA_SEQS = ["CTGTCTCTTATACACATCT;o=6", "AGATCGGAAGAGCGTCGTGTAGGGAAAGAGTGT;o=6", "AAAAAAAAA"]
+ULTIMA_SEQS   = ["AGATGTGTATAAGAGACAG;o=6", "ACACTCTTTCCCTACACGACGCTCTTCCGATCT;o=6", "TTTTTTTTT"]
+_SEQS = ULTIMA_SEQS if PLATFORM == "ultima" else ILLUMINA_SEQS
+ADAPTER_ARGS_SE = " ".join(f"-a '{x}'" for x in _SEQS)   # r2_only pass 1: R2 is read alone, so -a
+ADAPTER_ARGS_PE = " ".join(f"-A '{x}'" for x in _SEQS)   # legacy_paired: R2 is the second read, so -A
 
 # ── Targets ────────────────────────────────────────────────────────────────────
 TARGETS = [
@@ -49,7 +117,8 @@ rule all:
 
 
 # ── Rule 0: Trim (optional, in-pipeline) ───────────────────────────────────────
-# Runs cutadapt on every raw lane FASTQ of this sample (handles lane-split input),
+# Runs cutadapt on every raw lane FASTQ of this sample (handles lane-split input; R1 is never
+# trimmed in the default r2_only mode, see "Trimming recipe" above),
 # writing trimmed FASTQs into fastq_folder with names preserved so SpaceRanger
 # globs all lanes. Only wired in when config `trim: true`. Adapter set chosen by
 # `platform` (illumina|ultima). Emits a sentinel so downstream rules can depend on it.
@@ -65,19 +134,51 @@ rule trim:
         mkdir -p {config[fastq_folder]}
         cd {RAW_FASTQ_FOLDER}
         shopt -s nullglob
-        for r1 in {config[sample]}_*_R1_001.fastq.gz; do
+        # `sample` may be a comma-separated list, exactly as spaceranger --sample accepts, so that
+        # several libraries (e.g. the 0.6x/1x SPRI fractions of one section) can be pooled into one
+        # SpaceRanger run. A single name is just a list of one, so old configs behave identically.
+        for s in $(echo "{config[sample]}" | tr ',' ' '); do
+          found=0
+          for r1 in ${{s}}_*_R1_001.fastq.gz; do
             [[ $r1 == Undetermined* ]] && continue
+            found=1
             r2="${{r1/_R1_001.fastq.gz/_R2_001.fastq.gz}}"
             base=$(basename "$r1" _R1_001.fastq.gz)
-            echo "[trim] $base  (platform={PLATFORM})"
-            {CUTADAPT} --cores={threads} \
-                --minimum-length 28:50 \
-                --nextseq-trim=20 \
-                -q 0,15 \
-                {ADAPTER_ARGS} \
-                -o "{config[fastq_folder]}/${{base}}_R1_001.fastq.gz" \
-                -p "{config[fastq_folder]}/${{base}}_R2_001.fastq.gz" \
-                "$r1" "$r2" > "{config[fastq_folder]}/${{base}}_cutadapt.log" 2>&1
+            echo "[trim] $base  (platform={PLATFORM}, mode={TRIM_MODE})"
+            if [ "{TRIM_MODE}" = "legacy_paired" ]; then
+                {CUTADAPT} --cores={threads} \
+                    --minimum-length 28:50 \
+                    --nextseq-trim=20 \
+                    -q 0,15 \
+                    {ADAPTER_ARGS_PE} \
+                    -o "{config[fastq_folder]}/${{base}}_R1_001.fastq.gz" \
+                    -p "{config[fastq_folder]}/${{base}}_R2_001.fastq.gz" \
+                    "$r1" "$r2" > "{config[fastq_folder]}/${{base}}_cutadapt.log" 2>&1
+            else
+                tmp="{config[fastq_folder]}/tmp_trim_${{base}}"
+                mkdir -p "$tmp"
+                # pass 1: R2 alone. -m 0 keeps every record, so pairing with R1 stays positional.
+                {CUTADAPT} --cores={threads} \
+                    -m 0 {NEXTSEQ} -q 0,15 \
+                    {ADAPTER_ARGS_SE} \
+                    -o "$tmp/R2.trim.fastq.gz" "$r2" \
+                    > "{config[fastq_folder]}/${{base}}_cutadapt_pass1_R2.log" 2>&1
+                # pass 2: length filter only. No trimming option here, so R1 is untouched.
+                {CUTADAPT} --cores={threads} \
+                    -m {R1_MIN}:{R2_MIN} \
+                    -o "{config[fastq_folder]}/${{base}}_R1_001.fastq.gz" \
+                    -p "{config[fastq_folder]}/${{base}}_R2_001.fastq.gz" \
+                    "$r1" "$tmp/R2.trim.fastq.gz" \
+                    > "{config[fastq_folder]}/${{base}}_cutadapt_pass2_pair.log" 2>&1
+                rm -rf "$tmp"
+            fi
+          done
+          # A typo in `sample` would otherwise glob to nothing and quietly produce an empty
+          # fastq_folder, which SpaceRanger reports much later as an obscure error.
+          if [ "$found" -eq 0 ]; then
+            echo "ERROR: no ${{s}}_*_R1_001.fastq.gz in {RAW_FASTQ_FOLDER}" >&2
+            exit 1
+          fi
         done
         mkdir -p {config[fastq_folder]}/fastqc_trimmed
         {FASTQC} -t {threads} -o {config[fastq_folder]}/fastqc_trimmed {config[fastq_folder]}/*_R[12]_001.fastq.gz || true
@@ -85,10 +186,41 @@ rule trim:
         """
 
 
+# ── Rule 0b: Nucleus segmentation, MOUSE BRAIN ONLY (optional) ──────────────────
+# Cellpose-SAM on the H&E image with the preset in scripts/segment_nuclei_mouse_brain.py. Writes the
+# mask and the image Space Ranger must be given with it, from one array, so the two always align.
+# Needs a GPU and ~150 GB RAM for a full slide (81 GB measured peak on a 24,064 x 27,648 px image):
+# run this rule on a GPU node first (run_segmentation.sh), then run the rest of the pipeline.
+if DO_SEG:
+    rule segment_nuclei_mouse_brain:
+        input:
+            he = SEG_CFG["he_image"]
+        output:
+            mask  = SEG_MASK,
+            image = SEG_IMAGE,
+            meta  = os.path.join(SEG_DIR, "run_metadata.json"),
+            qc    = os.path.join(SEG_DIR, "qc_montage.jpg")
+        params:
+            level      = SEG_CFG.get("ims_level", 1),
+            downsample = SEG_CFG.get("downsample", 2),
+            mpp        = (f"--mpp {SEG_CFG['mpp_um']}" if SEG_CFG.get("mpp_um") else ""),
+            cpu        = ("--allow-cpu" if SEG_CFG.get("allow_cpu", False) else "")
+        threads: 4
+        resources:
+            mem_mb = 150000,
+            gpu = 1
+        shell:
+            r"""
+            {CELLPOSE_PYTHON} {SCRIPTS}/segment_nuclei_mouse_brain.py \
+                --image {input.he} --outdir {SEG_DIR} \
+                --level {params.level} --downsample {params.downsample} {params.mpp} {params.cpu}
+            """
+
+
 # ── Rule 1: SpaceRanger ────────────────────────────────────────────────────────
 rule spaceranger:
     input:
-        ([TRIM_SENTINEL] if DO_TRIM else [])
+        ([TRIM_SENTINEL] if DO_TRIM else []) + ([SEG_MASK, SEG_IMAGE] if DO_SEG else [])
     output:
         bam     = os.path.join(SPACERANGER_OUTS, "outs", "possorted_genome_bam.bam"),
         bai     = os.path.join(SPACERANGER_OUTS, "outs", "possorted_genome_bam.bam.bai"),
@@ -96,8 +228,7 @@ rule spaceranger:
     threads: 16
     shell:
         """
-        source /etc/profile.d/modules.sh
-        module load spaceranger/4.0.1
+        {SPACERANGER_SETUP}
 
         # Restart guard: skip if already complete
         if [ -f {output.bam} ]; then
@@ -111,7 +242,7 @@ rule spaceranger:
             --transcriptome={config[transcriptome]} \
             --fastqs={config[fastq_folder]} \
             --sample={config[sample]} \
-            --image={config[image]} \
+            --image={SR_IMAGE} \
             --cytaimage={config[cytaimage]} \
             --slide={config[slide]} \
             --area={config[area]} \
@@ -140,9 +271,25 @@ rule complexity:
         """
 
         TOTAL=$(samtools idxstats {input.bam} | awk '{{s+=$3+$4}} END {{print s}}')
-        FRACTION=$(echo "scale=6; 50000000 / $TOTAL" | bc)
 
-        samtools view -@ {threads} -b -s 42$FRACTION {input.bam} > {output.subsampled_bam}
+        # Subsample to 50M so the curve is comparable across runs, but ONLY if there are more
+        # than 50M reads to begin with.
+        #
+        # samtools -s takes a single float whose INTEGER part is the seed and DECIMAL part is the
+        # fraction. When TOTAL < 50M the fraction exceeds 1 (e.g. a 6M-read MiSeq QC run gives
+        # 8.333333), so "-s 42$FRACTION" becomes "-s 428.333333", which samtools reads as
+        # seed=428, fraction=0.333: it silently keeps a THIRD of an already-shallow library and
+        # reports no error. This rule had only ever seen NovaSeq BAMs where the fraction is
+        # legitimately < 1, so the bug never surfaced.
+        if [ "$TOTAL" -le 50000000 ]; then
+            echo "complexity: $TOTAL reads <= 50M, using all reads (no subsampling)"
+            cp {input.bam} {output.subsampled_bam}
+        else
+            FRACTION=$(echo "scale=6; 50000000 / $TOTAL" | bc)
+            echo "complexity: $TOTAL reads, subsampling fraction $FRACTION to reach ~50M"
+            samtools view -@ {threads} -b -s 42$FRACTION {input.bam} > {output.subsampled_bam}
+        fi
+
         samtools sort  -@ {threads} {output.subsampled_bam} -o {output.sorted_bam}
         preseq lc_extrap -B -o {output.complexity} {output.sorted_bam}
         """
@@ -207,6 +354,7 @@ rule fragments_2um:
     shell:
         """
 
+        mkdir -p {SPACERANGER_OUTS}/tmp_sort_2um
         samtools view -@ {threads} -q 30 -d CB {input} | \
         awk 'BEGIN{{OFS="\\t"}} {{
             if (match($0, /CB:Z:[^\\t]+/)) {{
@@ -214,8 +362,9 @@ rule fragments_2um:
                 print $3, $4, $4+length($10), bc, "1"
             }}
         }}' | \
-        sort -k1,1 -k2,2n -k3,3n -S 30G --parallel={threads} | \
+        sort -k1,1 -k2,2n -k3,3n -S 30G --parallel={threads} -T {SPACERANGER_OUTS}/tmp_sort_2um | \
         bgzip -@ {threads} > {output.bed}
+        rm -rf {SPACERANGER_OUTS}/tmp_sort_2um
 
         tabix -p bed {output.bed}
         """
@@ -236,7 +385,8 @@ rule convert_bin:
         mem_mb = 32000
     shell:
         """
-python3 - <<'EOF' | sort -k1,1 -k2,2n -S 50G --parallel={threads} | bgzip -@ {threads} > {output.frag_bin}
+mkdir -p {SPACERANGER_OUTS}/tmp_sort_bin
+python3 - <<'EOF' | sort -k1,1 -k2,2n -S 50G --parallel={threads} -T {SPACERANGER_OUTS}/tmp_sort_bin | bgzip -@ {threads} > {output.frag_bin}
 import pandas as pd
 import gzip, sys, io
 
@@ -254,6 +404,7 @@ with gzip.open("{input.frag}", "rt") as f:
                 parts[3] = new_bc
                 out.write("\\t".join(parts) + "\\n")
 EOF
+        rm -rf {SPACERANGER_OUTS}/tmp_sort_bin
         tabix -p bed {output.frag_bin}
         """
 
@@ -271,7 +422,8 @@ rule convert_to_cells:
         mem_mb = 32000
     shell:
         """
-python3 - <<'EOF' | sort -k1,1 -k2,2n -S 50G --parallel={threads} | bgzip -@ {threads} > {output.frag_cells}
+mkdir -p {SPACERANGER_OUTS}/tmp_sort_cells
+python3 - <<'EOF' | sort -k1,1 -k2,2n -S 50G --parallel={threads} -T {SPACERANGER_OUTS}/tmp_sort_cells | bgzip -@ {threads} > {output.frag_cells}
 import pandas as pd
 import gzip, sys, io
 
@@ -289,6 +441,7 @@ with gzip.open("{input.frag}", "rt") as f:
                 parts[3] = new_bc
                 out.write("\\t".join(parts) + "\\n")
 EOF
+        rm -rf {SPACERANGER_OUTS}/tmp_sort_cells
         tabix -p bed {output.frag_cells}
         """
 
@@ -312,9 +465,7 @@ rule qc_fragspot:
         mem_mb = 32000
     shell:
         r"""
-        export MAMBA_ROOT_PREFIX=/gpfs/commons/home/cyan/miniconda3
-        /gpfs/commons/home/cyan/.local/bin/micromamba run -n sctm python \
-            /gpfs/commons/home/cyan/data/7_space_tag_hd/pipeline/qc_fragspot.py \
+        {QC_PYTHON} {SCRIPTS}/qc_fragspot.py \
             --frag {input.frag} \
             --positions {params.positions} \
             --outprefix {params.outprefix} \

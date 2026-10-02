@@ -1,21 +1,42 @@
-# SPACE-Tag-HD alignment pipeline config — copy to sample dir and fill in
-sample: ""             # FASTQ sample prefix (= spaceranger --sample)
+# SPACE-Tag-HD pipeline config. Copy into the sample directory and fill in.
+sample: ""             # FASTQ sample prefix (= spaceranger --sample); comma-separated to pool libraries
 spaceranger_id: ""     # run id / output-dir stem
-slide: ""
-area: ""
+slide: ""              # Visium HD slide serial, e.g. H1-XXXXXXX
+area: ""               # capture area, e.g. A1
 
 # --- input FASTQs ---
-fastq_folder: ""       # trimmed FASTQs SpaceRanger reads; the trim rule writes here if trim: true
+fastq_folder: ""       # trimmed FASTQs that Space Ranger reads; the trim rule writes here if trim: true
 
 # --- optional in-pipeline trimming ---
-trim: false            # true = run cutadapt on raw FASTQs before SpaceRanger; false = FASTQs already trimmed
+trim: false            # true = run cutadapt on raw FASTQs before Space Ranger; false = FASTQs already trimmed
 platform: "illumina"   # illumina | ultima  (selects the cutadapt R2 adapter set; only used when trim: true)
+trim_mode: "r2_only"   # r2_only = R1 never trimmed (default) | legacy_paired = pre-2026-08 one-pass recipe
+r2_min_length: 30      # minimum R2 length after trimming (r2_only mode)
 raw_fastq_folder: ""   # raw (untrimmed) lane FASTQs; required only when trim: true
 
 # --- images / reference ---
-cytaimage: ""
-image: ""
-transcriptome: "/gpfs/commons/home/cyan/genome/refdata-gex-mm10-2020-A"
-segmentation_file: ""  # leave blank until cell seg mask is ready
-run_cells: false       # true also emits cell-level fragments (needs a segmentation)
-bin_size: 40
+cytaimage: ""          # CytAssist image
+image: ""              # microscope H&E image. Ignored when segment: true (the segmentation rule writes it)
+transcriptome: "/gpfs/commons/home/cyan/genome/refdata-gex-mm10-2020-A"   # 10x reference package (mm10 here)
+
+# --- cell segmentation: choose ONE of the two, or neither ---
+segmentation_file: ""  # a nucleus mask you already have (uint32 .npy/.tif); `image` must be the image it was made on
+segment: false         # true = make the mask here. MOUSE BRAIN ONLY (Cellpose-SAM preset); needs a GPU
+segmentation:
+  preset: "mouse_brain"   # the only preset; chosen on mouse brain H&E, not validated for other tissues
+  he_image: ""            # .ims pyramid, or a full-resolution .jpg/.png/.tif
+  ims_level: 1            # .ims only: pyramid level to segment (1 = half resolution, ~0.34 um/px)
+  downsample: 2           # non-.ims only: integer downsampling factor applied before segmentation
+  # mpp_um: 0.172         # non-.ims only: um/px of he_image, recorded in the metadata
+  # outdir: ""            # default: <fastq_folder>/<spaceranger_id>_nuclei_segmentation
+nucleus_expansion_um: 20  # each 2 um barcode goes to the closest nucleus within this distance
+run_cells: false          # true also emits cell-level fragments (needs a segmentation)
+
+bin_size: 40              # output bin size in um (passed to Space Ranger as --custom-bin-size)
+
+# --- site tools (optional). Leave out to use the NYGC defaults or, elsewhere, whatever is on PATH ---
+# cutadapt: "cutadapt"
+# fastqc: "fastqc"
+# spaceranger_setup: "module load spaceranger/4.0.1"   # command that puts spaceranger on PATH
+# qc_python: "python3"         # python with pandas, pyarrow, matplotlib
+# cellpose_python: "python3"   # python with cellpose 4, torch, h5py, pillow, matplotlib

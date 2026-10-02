@@ -1,0 +1,20 @@
+# Environment for the pipeline rules (everything except Space Ranger and segmentation).
+# Pinned versions are the ones used for the published sections; the others were not recorded.
+name: spacetag_hd_pipeline
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python>=3.10
+  - snakemake            # 9.16.3 was used
+  - cutadapt=5.2
+  - fastqc=0.12.1
+  - samtools>=1.20       # 1.20 and 1.21 were used; >=1.17 is required for markdup --barcode-tag
+  - htslib               # bgzip, tabix
+  - preseq=2.0.1
+  - pandas
+  - pyarrow
+  - matplotlib
+  - bc
+# Space Ranger 4.0.1 is distributed by 10x Genomics and cannot be installed with conda:
+# https://www.10xgenomics.com/support/software/space-ranger

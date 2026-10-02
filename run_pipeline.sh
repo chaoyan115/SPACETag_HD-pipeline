@@ -7,10 +7,16 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=256G
 #SBATCH --time=48:00:00
+#
+# Usage: sbatch --chdir=<sample_dir> run_pipeline.sh <ABS/path/to/config.yaml> [ABS/path/to/Snakefile]
+# The Snakefile defaults to $SPACETAG_HD_SNAKEFILE, then to the repository checkout on the NYGC cluster.
+# (sbatch runs a spooled copy of this script, so the Snakefile cannot be found relative to it.)
+set -euo pipefail
 
-CONFIG="${1:?Usage: sbatch --chdir=<sample_dir> run_pipeline.sh <absolute/path/to/config.yaml>}"
+CONFIG="${1:?Usage: sbatch --chdir=<sample_dir> run_pipeline.sh <absolute/path/to/config.yaml> [Snakefile]}"
 WORKDIR=$(dirname "$(realpath "$CONFIG")")
-SNAKEFILE=/gpfs/commons/home/cyan/data/7_space_tag_hd/pipeline/Snakefile
+SNAKEFILE="${2:-${SPACETAG_HD_SNAKEFILE:-/gpfs/commons/home/cyan/scripts/SPACETag_HD-pipeline/Snakefile}}"
+[[ -s "$SNAKEFILE" ]] || { echo "ERROR: Snakefile not found: $SNAKEFILE" >&2; exit 1; }
 
 export MAMBA_EXE='/gpfs/commons/home/cyan/.local/bin/micromamba'
 export MAMBA_ROOT_PREFIX='/gpfs/commons/home/cyan/miniconda3'
@@ -20,6 +26,7 @@ export PYTHONNOUSERSITE=1
 
 echo "--- Environment Check ---"
 echo "CONDA_PREFIX: $CONDA_PREFIX"
+echo "Snakefile:    $SNAKEFILE"
 which snakemake
 snakemake --version
 
