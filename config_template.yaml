@@ -83,7 +83,7 @@ transcriptome: ""      # [PATH] 10x reference package for the species, e.g. .../
 # --- cell segmentation (this pipeline does not segment; recipes depend on the tissue) ---
 #   default (segmentation_file empty): Space Ranger's built-in nucleus segmentation runs on the H&E
 #     `image`. nucleus_expansion_um is NOT passed in this case; Space Ranger uses its own default.
-#   segmentation_file: a nucleus mask made elsewhere (e.g. SPACETag_HD-segmentation) with a method
+#   segmentation_file: a nucleus mask made elsewhere (mouse brain: SPACETag_HD-mouse-brain-segmentation) with a method
 #     checked on your tissue. Space Ranger uses it instead of its built-in method, and `image` must be
 #     the exact image the mask was made on.
 #   nucleus_expansion_um: Space Ranger assigns each 2 um bin to the nearest nucleus up to this distance

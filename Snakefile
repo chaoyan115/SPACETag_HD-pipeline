@@ -57,12 +57,12 @@ QC_PYTHON       = config.get("qc_python")       or (f"{_MM_RUN} sctm python"    
 # This pipeline does not segment. Two options:
 #   (default)                   Space Ranger's built-in nucleus segmentation on the H&E `image`
 #                               (spaceranger count --nucleus-segmentation, default true).
-#   segmentation_file: <mask>   a mask made elsewhere (e.g. with SPACETag_HD-segmentation). `image`
+#   segmentation_file: <mask>   a mask made elsewhere (mouse brain: SPACETag_HD-mouse-brain-segmentation). `image`
 #                               must be the exact image the mask was made on.
 # Nucleus segmentation depends strongly on tissue type, so it lives in its own tool.
 if config.get("segment") or config.get("segmentation"):
     raise ValueError("segment / segmentation: were removed from this pipeline. Make the mask with "
-                     "SPACETag_HD-segmentation, then set segmentation_file: <mask> and image: <the image "
+                     "a separate tool (mouse brain: SPACETag_HD-mouse-brain-segmentation), then set segmentation_file: <mask> and image: <the image "
                      "it was made on>.")
 SEG_FILE  = config.get("segmentation_file") or ""
 SR_IMAGE  = config["image"]

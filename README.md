@@ -159,7 +159,7 @@ This pipeline does not segment nuclei, because a good recipe depends strongly on
 - **Default:** Space Ranger runs its built-in nucleus segmentation on the H&E `image`
   (`spaceranger count --nucleus-segmentation`, default true).
 - **Your own mask:** make it with a method checked on your tissue, for example with the companion
-  repository **SPACETag_HD-segmentation**, and set `segmentation_file: <mask>` and
+  repository **SPACETag_HD-mouse-brain-segmentation** for mouse brain, and set `segmentation_file: <mask>` and
   `image: <the exact image the mask was made on>`. Space Ranger then uses the mask instead of its
   built-in method, and assigns each 2 µm barcode to the closest nucleus within
   `nucleus_expansion_um` (default 20 µm), so cells are non-overlapping territories with one nucleus
