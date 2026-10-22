@@ -35,6 +35,7 @@ bash test/run_test.sh check /path/to/test_work
 
 Add `SITE_CONFIG=...` and `PIPELINE_ENV=...` exactly as for a real run. Each run needs the same
 node size as a real sample (Space Ranger's memory does not shrink with read count).
+On our cluster (16 CPU, 200G) the runs took 55 min (builtin) and 17 min (mask).
 
 `check` compares the results with `test/expected.tsv`: every trimmed R1 must be 43 nt, every
 output file must exist, and the counts must be within 1% of the expected values (`TOL=0.02` to

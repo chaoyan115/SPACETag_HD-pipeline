@@ -66,8 +66,8 @@ check() {
     fi
     # exact for counts that must be fixed (R1 length, files present); within TOL (default 1%) otherwise
     awk -F'\t' -v tol="${TOL:-0.01}" '
-        NR==FNR { if ($0 !~ /^#/) exp[$1"\t"$2]=$3; next }
-        { k=$1"\t"$2; e=exp[k]; v=$3
+        NR==FNR { if ($0 !~ /^#/) want[$1"\t"$2]=$3; next }
+        { k=$1"\t"$2; e=want[k]; v=$3
           if (e=="") { printf "  ?    %-34s %s (no expected value)\n", k, v; next }
           ok = ($2 ~ /^(R1_not_43nt|exists_)/) ? (v==e) : (e==0 ? v==0 : (v-e<0?e-v:v-e)/e <= tol)
           printf "  %s %-34s got %s, expected %s\n", ok?"PASS":"FAIL", k, v, e; if (!ok) bad++ }

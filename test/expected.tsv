@@ -1,2 +1,23 @@
 # Expected results of test/run_test.sh check on test data v1: run<TAB>metric<TAB>value
-# Not yet recorded: filled in from the first verified run of the pipeline on the test data.
+# Recorded 2026-10-22 from the first verified run (Snakemake 9.16.3, Space Ranger 4.0.1, cutadapt 5.2).
+# R1_not_43nt and exists_* must match exactly; counts must agree within TOL (default 1%).
+builtin	R1_not_43nt	0
+builtin	pairs_after_trim	1369833
+builtin	dedup_written	1365554
+builtin	fragments2_lines	72314
+builtin	fragments_040um_lines	72314
+builtin	fragments_CELLS_lines	49062
+builtin	cells_with_fragments	35376
+builtin	exists_web_summary.html	1
+builtin	exists_qc_fragspot_040um.pdf	1
+builtin	exists_50M_complexity_curve.txt	1
+mask	R1_not_43nt	0
+mask	pairs_after_trim	1369833
+mask	dedup_written	1365554
+mask	fragments2_lines	72314
+mask	fragments_040um_lines	72314
+mask	fragments_CELLS_lines	69512
+mask	cells_with_fragments	42239
+mask	exists_web_summary.html	1
+mask	exists_qc_fragspot_040um.pdf	1
+mask	exists_50M_complexity_curve.txt	1
