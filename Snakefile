@@ -38,20 +38,15 @@ TRIM_SENTINEL    = os.path.join(FASTQ_DIR, ".trim_complete")
 
 SCRIPTS = os.path.join(workflow.basedir, "scripts")
 
-# ── Site tools ─────────────────────────────────────────────────────────────────
-# Every tool can be set in the config. Without a setting, the NYGC cluster location is used when it
-# exists, and otherwise the tool is taken from PATH, so the same Snakefile runs unchanged elsewhere.
-def _site(key, nygc, fallback):
-    return config.get(key) or (nygc if os.path.exists(nygc.split()[0]) else fallback)
-
-_MM = "/gpfs/commons/home/cyan/.local/bin/micromamba"
-_MM_RUN = f"MAMBA_ROOT_PREFIX=/gpfs/commons/home/cyan/miniconda3 {_MM} run -n"
-CUTADAPT = _site("cutadapt", "/gpfs/commons/home/cyan/miniconda3/envs/spatial_multiome/bin/cutadapt", "cutadapt")
-FASTQC   = _site("fastqc",   "/gpfs/commons/home/cyan/miniconda3/envs/spatial_multiome/bin/fastqc",   "fastqc")
-# Command that puts `spaceranger` on PATH (empty = it already is). Space Ranger 4.0.1 was used.
-SPACERANGER_SETUP = config.get("spaceranger_setup",
-    "source /etc/profile.d/modules.sh; module load spaceranger/4.0.1" if os.path.exists("/etc/profile.d/modules.sh") else "true")
-QC_PYTHON       = config.get("qc_python")       or (f"{_MM_RUN} sctm python"     if os.path.exists(_MM) else "python3")
+# ── Tools ──────────────────────────────────────────────────────────────────────
+# Taken from PATH unless set in the config. Site-specific locations belong in a separate site config
+# passed as an extra --configfile (run_pipeline.sh: SITE_CONFIG). envs/pipeline.yaml provides every
+# tool except Space Ranger.
+CUTADAPT  = config.get("cutadapt")  or "cutadapt"
+FASTQC    = config.get("fastqc")    or "fastqc"
+QC_PYTHON = config.get("qc_python") or "python3"
+# Command that puts `spaceranger` on PATH; "true" = it already is. Space Ranger 4.0.1 was used.
+SPACERANGER_SETUP = config.get("spaceranger_setup") or "true"
 
 # ── Nucleus segmentation ───────────────────────────────────────────────────────
 # This pipeline does not segment. Two options:
@@ -215,6 +210,7 @@ rule spaceranger:
     shell:
         """
         {SPACERANGER_SETUP}
+        command -v spaceranger >/dev/null || {{ echo "ERROR: spaceranger is not on PATH; set spaceranger_setup" >&2; exit 1; }}
 
         # Restart guard: skip if already complete
         if [ -f {output.bam} ]; then

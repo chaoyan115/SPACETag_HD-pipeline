@@ -11,10 +11,8 @@ Space Ranger's built-in method is used, or a mask you supply.
 Works for both **Illumina** and **Ultima V120** data (both delivered as R1 = spatial barcode,
 R2 = genomic read). Optional in-pipeline trimming picks the correct adapter set per platform.
 
-> The defaults point at the **NYGC cluster** (micromamba environments under
-> `/gpfs/commons/home/cyan/...`, Space Ranger via `module load`, mm10 reference). Elsewhere, tools
-> are taken from `PATH` unless set in the config (see [Site tools](#site-tools)), and the
-> `run_pipeline.sh` SLURM wrapper needs its environment lines edited.
+> Tools are taken from `PATH` unless set in a site config (see [Site tools](#site-tools)); nothing
+> in this repository points at a particular cluster.
 
 ## Repository layout
 
@@ -32,7 +30,7 @@ envs/
 
 ## What it produces
 
-Per sample, under `<results root>/<spaceranger_id>_<binstr>/` (e.g. `.../2604il_27ac_040um/`).
+Per sample, under `<results root>/<spaceranger_id>_<binstr>/` (e.g. `.../sample1_040um/`).
 The results root and the trimmed-FASTQ folder are set by `output_dir`:
 
 | `output_dir` | trimmed FASTQs (`trim: true`) | results root |
@@ -89,28 +87,25 @@ The results root and the trimmed-FASTQ folder are set by `output_dir`:
 conda env create -f envs/pipeline.yaml
 ```
 
-On the NYGC cluster the same tools come from the micromamba environments `spacetag_hd_analysis`
-(snakemake, samtools, preseq), `spatial_multiome` (cutadapt, fastqc) and `sctm` (QC plotting),
-and Space Ranger from `module load spaceranger/4.0.1`.
-
 ### Site tools
 
 Each tool can be set in the config: `cutadapt`, `fastqc`, `spaceranger_setup` (a command that
-puts `spaceranger` on `PATH`), `qc_python`. Without a setting, the NYGC
-location is used when it exists, and otherwise the tool is taken from `PATH`.
+puts `spaceranger` on `PATH`, e.g. `module load spaceranger/4.0.1`), `qc_python`. Without a
+setting, the tool is taken from `PATH`. Put these in one site config shared by all samples and pass
+it with `SITE_CONFIG=<yaml>` (it is read before the sample config, which can override it).
 
 ## Configure
 
 One `config.yaml` per sample (copy `config_template.yaml`):
 
 ```yaml
-sample: "2604il_27ac"          # FASTQ sample prefix (spaceranger --sample); comma-separated to pool libraries
-spaceranger_id: "2604il_27ac"  # run id / output-dir stem
-slide: "H1-Y3Z2ZNH"
+sample: "LIB1"                 # FASTQ sample prefix (spaceranger --sample); comma-separated to pool libraries
+spaceranger_id: "sample1"      # run id / output-dir stem
+slide: "H1-XXXXXXX"
 area:  "A1"
 # --- input FASTQs ---
-output_dir: ".../2604il_27ac"  # trimmed_fastq/ and 2604il_27ac_040um/ are made here; "" = see "What it produces"
-fastq_folder: ".../2604il_27ac/fastqs/raw"   # your FASTQs: raw if trim: true, trimmed if trim: false
+output_dir: ".../sample1"      # trimmed_fastq/ and sample1_040um/ are made here; "" = see "What it produces"
+fastq_folder: ".../fastqs/raw"  # your FASTQs: raw if trim: true, trimmed if trim: false
 # --- optional in-pipeline trimming ---
 trim: true                     # false = FASTQs are already trimmed (skip cutadapt)
 platform: "illumina"           # illumina | ultima  (selects the cutadapt adapters)
@@ -118,9 +113,9 @@ trim_mode: "r2_only"           # r2_only (default) | legacy_paired (only to repr
 r2_min_length: 30              # minimum R2 length after trimming (r2_only mode)
 # r1_min_length: 43            # default 43 for illumina (R1 is exactly 43 nt), 28 for ultima
 # --- images / reference ---
-cytaimage: ".../..._A1_27ac.tif"
-image: ".../...27ac-Spot000002.jpg"
-transcriptome: "/gpfs/commons/home/cyan/genome/refdata-gex-mm10-2020-A"
+cytaimage: ".../<CytAssist image>.tif"
+image: ".../<H&E image>.jpg"
+transcriptome: ".../refdata-gex-mm10-2020-A"
 # --- cell segmentation: Space Ranger's built-in unless a mask is given ---
 segmentation_file: ""          # a mask made elsewhere; `image` must be the image it was made on
 nucleus_expansion_um: 20       # barcode-to-nucleus assignment distance
@@ -168,16 +163,16 @@ This pipeline does not segment nuclei, because a good recipe depends strongly on
 ## Run
 
 ```bash
-sbatch --chdir=<sample_dir> /path/to/run_pipeline.sh <ABS/path/to/config.yaml>
+# from the repository folder, with the pipeline env active (or PIPELINE_ENV=<env> set)
+SITE_CONFIG=/path/to/site.yaml sbatch run_pipeline.sh <ABS/path/to/config.yaml>
 ```
 
-`run_pipeline.sh` activates the `spacetag_hd_analysis` env and runs
-`snakemake --cores 16 --rerun-incomplete` in one 16-core / 256 GB / 48 h SLURM allocation.
-Dry-run first if you like:
+`run_pipeline.sh` runs `snakemake --cores 16 --rerun-incomplete` in the config's folder in one
+16-core / 200 GB / 48 h SLURM allocation (200 GB is the deduplication step's request). Dry-run
+first if you like:
 
 ```bash
-micromamba run -n spacetag_hd_analysis \
-  snakemake --snakefile Snakefile --configfile <config.yaml> --cores 16 -n
+snakemake --snakefile Snakefile --configfile [site.yaml] <config.yaml> --cores 16 -n
 ```
 
 ## What is not in this repository
