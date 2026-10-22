@@ -4,7 +4,37 @@ import os
 BIN_SIZE = config["bin_size"]
 BIN_STR  = f"{int(BIN_SIZE):03d}um"
 FULL_ID  = f"{config['spaceranger_id']}_{BIN_STR}"
-SPACERANGER_OUTS = os.path.join(config["fastq_folder"], FULL_ID)
+
+# ── Folder layout ──────────────────────────────────────────────────────────────
+# output_dir set:    trimmed FASTQs -> <output_dir>/trimmed_fastq/
+#                    all results    -> <output_dir>/<spaceranger_id>_<bin>um/
+# output_dir empty:  trimmed FASTQs -> <fastq_folder>/trimmed_fastq/
+#                    all results    -> <run dir>/<spaceranger_id>_<bin>um/
+#                    (<run dir> = where snakemake runs; run_pipeline.sh uses the config's folder)
+# fastq_folder is the INPUT: raw FASTQs if trim: true, already-trimmed FASTQs if trim: false.
+# Configs WITHOUT an output_dir key (written before this layout) keep the old meaning: fastq_folder =
+# trimmed FASTQs AND results, raw_fastq_folder = raw FASTQs, so finished runs are found in place.
+PLATFORM         = config.get("platform", "illumina")
+DO_TRIM          = bool(config.get("trim", False))
+RAW_FASTQ_FOLDER = config.get("raw_fastq_folder", "")
+LEGACY_LAYOUT    = "output_dir" not in config
+OUTPUT_DIR       = (config.get("output_dir") or "").rstrip("/")
+if LEGACY_LAYOUT:
+    FASTQ_DIR    = config["fastq_folder"]
+    RESULTS_ROOT = FASTQ_DIR
+else:
+    RESULTS_ROOT = os.path.abspath(OUTPUT_DIR or ".")
+    INPUT_FASTQ  = (config.get("fastq_folder") or "").rstrip("/")
+    if not INPUT_FASTQ:
+        raise ValueError("fastq_folder is required: the folder with your FASTQs (raw if trim: true)")
+    if DO_TRIM:
+        RAW_FASTQ_FOLDER = INPUT_FASTQ
+        FASTQ_DIR = os.path.join(OUTPUT_DIR or INPUT_FASTQ, "trimmed_fastq")
+    else:
+        FASTQ_DIR = INPUT_FASTQ
+FASTQ_DIR        = os.path.abspath(FASTQ_DIR)
+SPACERANGER_OUTS = os.path.join(RESULTS_ROOT, FULL_ID)
+TRIM_SENTINEL    = os.path.join(FASTQ_DIR, ".trim_complete")
 
 SCRIPTS = os.path.join(workflow.basedir, "scripts")
 
@@ -22,40 +52,27 @@ FASTQC   = _site("fastqc",   "/gpfs/commons/home/cyan/miniconda3/envs/spatial_mu
 SPACERANGER_SETUP = config.get("spaceranger_setup",
     "source /etc/profile.d/modules.sh; module load spaceranger/4.0.1" if os.path.exists("/etc/profile.d/modules.sh") else "true")
 QC_PYTHON       = config.get("qc_python")       or (f"{_MM_RUN} sctm python"     if os.path.exists(_MM) else "python3")
-CELLPOSE_PYTHON = config.get("cellpose_python") or (f"{_MM_RUN} cellpose python" if os.path.exists(_MM) else "python3")
 
 # ── Nucleus segmentation ───────────────────────────────────────────────────────
-# Two ways to give Space Ranger a nucleus mask:
-#   segmentation_file: <mask>   a mask you already have (image: must be the image it was made on)
-#   segment: true               make one here with the MOUSE BRAIN Cellpose-SAM preset. The rule also
-#                               writes the matching Space Ranger image, so `image:` is ignored.
-# With neither, Space Ranger runs without cell segmentation.
-DO_SEG  = bool(config.get("segment", False))
-SEG_CFG = config.get("segmentation") or {}
-if DO_SEG:
-    if SEG_CFG.get("preset", "mouse_brain") != "mouse_brain":
-        raise ValueError("segmentation.preset: only 'mouse_brain' exists. The parameters were chosen on mouse "
-                         "brain H&E and are not validated for other tissues; supply your own mask with "
-                         "segmentation_file instead.")
-    if not SEG_CFG.get("he_image"):
-        raise ValueError("segment: true needs segmentation.he_image (the .ims pyramid or full-resolution H&E image)")
-    SEG_DIR   = SEG_CFG.get("outdir") or os.path.join(config["fastq_folder"], f"{config['spaceranger_id']}_nuclei_segmentation")
-    SEG_MASK  = os.path.join(SEG_DIR, "nuclei_mask.npy")
-    SEG_IMAGE = os.path.join(SEG_DIR, "spaceranger-ready.jpg")
-    seg_path, SR_IMAGE = SEG_MASK, SEG_IMAGE
-else:
-    seg_path, SR_IMAGE = config.get("segmentation_file"), config["image"]
+# This pipeline does not segment. Two options:
+#   (default)                   Space Ranger's built-in nucleus segmentation on the H&E `image`
+#                               (spaceranger count --nucleus-segmentation, default true).
+#   segmentation_file: <mask>   a mask made elsewhere (e.g. with SPACETag_HD-segmentation). `image`
+#                               must be the exact image the mask was made on.
+# Nucleus segmentation depends strongly on tissue type, so it lives in its own tool.
+if config.get("segment") or config.get("segmentation"):
+    raise ValueError("segment / segmentation: were removed from this pipeline. Make the mask with "
+                     "SPACETag_HD-segmentation, then set segmentation_file: <mask> and image: <the image "
+                     "it was made on>.")
+SEG_FILE  = config.get("segmentation_file") or ""
+SR_IMAGE  = config["image"]
 # Each 2 um barcode is assigned to the closest nucleus up to this distance (um).
 EXPANSION  = config.get("nucleus_expansion_um", 20)
-SEG_PARAMS = f"--custom-segmentation-file={seg_path} --nucleus-expansion-distance-micron={EXPANSION}" if seg_path else ""
+SEG_PARAMS = f"--custom-segmentation-file={SEG_FILE} --nucleus-expansion-distance-micron={EXPANSION}" if SEG_FILE else ""
 
 # ── Optional in-pipeline trimming (Illumina now / Ultima option retained) ───────
-# Backward-compatible: configs without these keys default to no-trim, so existing
-# (already-trimmed) Ultima/Illumina sample dirs are unaffected.
-PLATFORM         = config.get("platform", "illumina")
-DO_TRIM          = bool(config.get("trim", False))
-RAW_FASTQ_FOLDER = config.get("raw_fastq_folder", "")
-TRIM_SENTINEL    = os.path.join(config["fastq_folder"], ".trim_complete")
+# Configs without `trim` default to no-trim, so already-trimmed sample dirs are unaffected.
+# PLATFORM, DO_TRIM, RAW_FASTQ_FOLDER and TRIM_SENTINEL are set in "Folder layout" above.
 
 # ── Trimming recipe ────────────────────────────────────────────────────────────
 # R1 is the spatial barcode + UMI and must NEVER be trimmed: a 3'-trimmed R1 loses the UMI and then
@@ -119,7 +136,7 @@ rule all:
 # ── Rule 0: Trim (optional, in-pipeline) ───────────────────────────────────────
 # Runs cutadapt on every raw lane FASTQ of this sample (handles lane-split input; R1 is never
 # trimmed in the default r2_only mode, see "Trimming recipe" above),
-# writing trimmed FASTQs into fastq_folder with names preserved so SpaceRanger
+# writing trimmed FASTQs into FASTQ_DIR (see Folder layout) with names preserved so SpaceRanger
 # globs all lanes. Only wired in when config `trim: true`. Adapter set chosen by
 # `platform` (illumina|ultima). Emits a sentinel so downstream rules can depend on it.
 rule trim:
@@ -131,7 +148,7 @@ rule trim:
     shell:
         r"""
         set -euo pipefail
-        mkdir -p {config[fastq_folder]}
+        mkdir -p {FASTQ_DIR}
         cd {RAW_FASTQ_FOLDER}
         shopt -s nullglob
         # `sample` may be a comma-separated list, exactly as spaceranger --sample accepts, so that
@@ -151,76 +168,45 @@ rule trim:
                     --nextseq-trim=20 \
                     -q 0,15 \
                     {ADAPTER_ARGS_PE} \
-                    -o "{config[fastq_folder]}/${{base}}_R1_001.fastq.gz" \
-                    -p "{config[fastq_folder]}/${{base}}_R2_001.fastq.gz" \
-                    "$r1" "$r2" > "{config[fastq_folder]}/${{base}}_cutadapt.log" 2>&1
+                    -o "{FASTQ_DIR}/${{base}}_R1_001.fastq.gz" \
+                    -p "{FASTQ_DIR}/${{base}}_R2_001.fastq.gz" \
+                    "$r1" "$r2" > "{FASTQ_DIR}/${{base}}_cutadapt.log" 2>&1
             else
-                tmp="{config[fastq_folder]}/tmp_trim_${{base}}"
+                tmp="{FASTQ_DIR}/tmp_trim_${{base}}"
                 mkdir -p "$tmp"
                 # pass 1: R2 alone. -m 0 keeps every record, so pairing with R1 stays positional.
                 {CUTADAPT} --cores={threads} \
                     -m 0 {NEXTSEQ} -q 0,15 \
                     {ADAPTER_ARGS_SE} \
                     -o "$tmp/R2.trim.fastq.gz" "$r2" \
-                    > "{config[fastq_folder]}/${{base}}_cutadapt_pass1_R2.log" 2>&1
+                    > "{FASTQ_DIR}/${{base}}_cutadapt_pass1_R2.log" 2>&1
                 # pass 2: length filter only. No trimming option here, so R1 is untouched.
                 {CUTADAPT} --cores={threads} \
                     -m {R1_MIN}:{R2_MIN} \
-                    -o "{config[fastq_folder]}/${{base}}_R1_001.fastq.gz" \
-                    -p "{config[fastq_folder]}/${{base}}_R2_001.fastq.gz" \
+                    -o "{FASTQ_DIR}/${{base}}_R1_001.fastq.gz" \
+                    -p "{FASTQ_DIR}/${{base}}_R2_001.fastq.gz" \
                     "$r1" "$tmp/R2.trim.fastq.gz" \
-                    > "{config[fastq_folder]}/${{base}}_cutadapt_pass2_pair.log" 2>&1
+                    > "{FASTQ_DIR}/${{base}}_cutadapt_pass2_pair.log" 2>&1
                 rm -rf "$tmp"
             fi
           done
           # A typo in `sample` would otherwise glob to nothing and quietly produce an empty
-          # fastq_folder, which SpaceRanger reports much later as an obscure error.
+          # FASTQ_DIR, which SpaceRanger reports much later as an obscure error.
           if [ "$found" -eq 0 ]; then
             echo "ERROR: no ${{s}}_*_R1_001.fastq.gz in {RAW_FASTQ_FOLDER}" >&2
             exit 1
           fi
         done
-        mkdir -p {config[fastq_folder]}/fastqc_trimmed
-        {FASTQC} -t {threads} -o {config[fastq_folder]}/fastqc_trimmed {config[fastq_folder]}/*_R[12]_001.fastq.gz || true
+        mkdir -p {FASTQ_DIR}/fastqc_trimmed
+        {FASTQC} -t {threads} -o {FASTQ_DIR}/fastqc_trimmed {FASTQ_DIR}/*_R[12]_001.fastq.gz || true
         touch {output.sentinel}
         """
-
-
-# ── Rule 0b: Nucleus segmentation, MOUSE BRAIN ONLY (optional) ──────────────────
-# Cellpose-SAM on the H&E image with the preset in scripts/segment_nuclei_mouse_brain.py. Writes the
-# mask and the image Space Ranger must be given with it, from one array, so the two always align.
-# Needs a GPU and ~150 GB RAM for a full slide (81 GB measured peak on a 24,064 x 27,648 px image):
-# run this rule on a GPU node first (run_segmentation.sh), then run the rest of the pipeline.
-if DO_SEG:
-    rule segment_nuclei_mouse_brain:
-        input:
-            he = SEG_CFG["he_image"]
-        output:
-            mask  = SEG_MASK,
-            image = SEG_IMAGE,
-            meta  = os.path.join(SEG_DIR, "run_metadata.json"),
-            qc    = os.path.join(SEG_DIR, "qc_montage.jpg")
-        params:
-            level      = SEG_CFG.get("ims_level", 1),
-            downsample = SEG_CFG.get("downsample", 2),
-            mpp        = (f"--mpp {SEG_CFG['mpp_um']}" if SEG_CFG.get("mpp_um") else ""),
-            cpu        = ("--allow-cpu" if SEG_CFG.get("allow_cpu", False) else "")
-        threads: 4
-        resources:
-            mem_mb = 150000,
-            gpu = 1
-        shell:
-            r"""
-            {CELLPOSE_PYTHON} {SCRIPTS}/segment_nuclei_mouse_brain.py \
-                --image {input.he} --outdir {SEG_DIR} \
-                --level {params.level} --downsample {params.downsample} {params.mpp} {params.cpu}
-            """
 
 
 # ── Rule 1: SpaceRanger ────────────────────────────────────────────────────────
 rule spaceranger:
     input:
-        ([TRIM_SENTINEL] if DO_TRIM else []) + ([SEG_MASK, SEG_IMAGE] if DO_SEG else [])
+        ([TRIM_SENTINEL] if DO_TRIM else []) + ([SEG_FILE] if SEG_FILE else [])
     output:
         bam     = os.path.join(SPACERANGER_OUTS, "outs", "possorted_genome_bam.bam"),
         bai     = os.path.join(SPACERANGER_OUTS, "outs", "possorted_genome_bam.bam.bai"),
@@ -240,7 +226,7 @@ rule spaceranger:
 
         spaceranger count --id={FULL_ID} \
             --transcriptome={config[transcriptome]} \
-            --fastqs={config[fastq_folder]} \
+            --fastqs={FASTQ_DIR} \
             --sample={config[sample]} \
             --image={SR_IMAGE} \
             --cytaimage={config[cytaimage]} \
