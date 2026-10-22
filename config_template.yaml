@@ -8,6 +8,8 @@
 # GENERAL
 #   One config = one Space Ranger run. Run with
 #   sbatch run_pipeline.sh <abs/path/config.yaml>   (see run_pipeline.sh for environment settings).
+#   Several samples: one config per folder, one sbatch per config; they run in parallel. Each config
+#   needs its own spaceranger_id. Samples may share output_dir / fastq_folder (see README).
 #   A run with Space Ranger's segmentation and one with your own mask need two configs; the second uses
 #   trim: false and points fastq_folder at the first run's trimmed_fastq/ (start it only after
 #   that folder's .trim_complete exists).

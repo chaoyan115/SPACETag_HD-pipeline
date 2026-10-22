@@ -175,6 +175,27 @@ first if you like:
 snakemake --snakefile Snakefile --configfile [site.yaml] <config.yaml> --cores 16 -n
 ```
 
+## Several samples
+
+The repository is installed once and never copied per run. Each sample needs only its own
+`config.yaml`, in its own folder, and is submitted as its own SLURM job, so samples run in
+parallel on separate nodes:
+
+```bash
+for c in /path/to/run/*/config.yaml; do
+    sbatch run_pipeline.sh "$c"
+done
+```
+
+- **One config per folder.** Snakemake runs in the config's folder and locks it, so two configs in
+  one folder cannot run at the same time.
+- Samples may share `output_dir` or `fastq_folder`: each gets its own results folder
+  (`<spaceranger_id>_<bin>um/`) and its own trimming marker, and the trimmed FASTQs keep their
+  sample names.
+- Give every config a different `spaceranger_id`. Do not let two configs trim the same library at
+  once: trim it in one, and give the other `trim: false` with `fastq_folder` pointing at the first
+  one's `trimmed_fastq/`.
+
 ## What is not in this repository
 
 Downstream analysis: building the per-cell chromatin matrix from the cell-level fragments,

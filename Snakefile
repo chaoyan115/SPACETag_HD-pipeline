@@ -34,7 +34,10 @@ else:
         FASTQ_DIR = INPUT_FASTQ
 FASTQ_DIR        = os.path.abspath(FASTQ_DIR)
 SPACERANGER_OUTS = os.path.join(RESULTS_ROOT, FULL_ID)
-TRIM_SENTINEL    = os.path.join(FASTQ_DIR, ".trim_complete")
+# One marker per sample, so several samples can share a trimmed_fastq/ folder without one sample's
+# marker making another skip its trimming. Old-layout configs keep the old single marker name.
+SAMPLE_TAG       = "+".join(s.strip() for s in str(config["sample"]).split(","))
+TRIM_SENTINEL    = os.path.join(FASTQ_DIR, ".trim_complete" if LEGACY_LAYOUT else f".trim_complete.{SAMPLE_TAG}")
 
 SCRIPTS = os.path.join(workflow.basedir, "scripts")
 
@@ -193,7 +196,10 @@ rule trim:
           fi
         done
         mkdir -p {FASTQ_DIR}/fastqc_trimmed
-        {FASTQC} -t {threads} -o {FASTQ_DIR}/fastqc_trimmed {FASTQ_DIR}/*_R[12]_001.fastq.gz || true
+        # this sample's files only: other samples may share the folder
+        for s in $(echo "{config[sample]}" | tr ',' ' '); do
+            {FASTQC} -t {threads} -o {FASTQ_DIR}/fastqc_trimmed {FASTQ_DIR}/${{s}}_*_R[12]_001.fastq.gz || true
+        done
         touch {output.sentinel}
         """
 
