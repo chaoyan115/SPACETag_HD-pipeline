@@ -1,209 +1,273 @@
-# SPACE-Tag-HD Snakemake pipeline
+# SPACE-Tag-HD pipeline
 
-FASTQ → spatial-chromatin **fragment files** for SPACE-Tag-HD (spatial CUT&Tag on 10x Visium HD),
-at 2 µm, at a chosen bin size (40 µm by default) and, with a nucleus mask, per cell. A thin
-Snakemake wrapper around **Space Ranger** plus read trimming, per-spot deduplication,
-fragment-file generation, library complexity, and a fragments-per-spot QC map.
+Turns SPACE-Tag-HD sequencing data (spatial CUT&Tag on 10x Visium HD) into **fragment files**:
+one at 2 µm, one at a bin size you choose, and optionally one per cell. It is a Snakemake workflow
+around **Space Ranger**, with read trimming, deduplication per spatial barcode, fragment-file
+generation, a library complexity curve and a fragments-per-bin QC map.
 
-Nucleus segmentation is not part of this pipeline (see [Nucleus segmentation](#nucleus-segmentation)):
-Space Ranger's built-in method is used, or a mask you supply.
-
-Works for both **Illumina** and **Ultima V120** data (both delivered as R1 = spatial barcode,
-R2 = genomic read). Optional in-pipeline trimming picks the correct adapter set per platform.
-
-> Tools are taken from `PATH` unless set in a site config (see [Site tools](#site-tools)); nothing
-> in this repository points at a particular cluster.
-
-## Repository layout
-
-```
-Snakefile                 the workflow
-config_template.yaml      copy per sample and fill in
-run_pipeline.sh           SLURM wrapper for the main pipeline (CPU node)
-scripts/
-  qc_fragspot.py                  fragments-per-spot statistics and map
-envs/
-  pipeline.yaml           conda environment for the pipeline rules
-```
+- Works for **Illumina** and **Ultima** data (R1 = spatial barcode, R2 = genomic read).
+- Does **not** segment nuclei: Space Ranger's built-in segmentation is used, or a mask you supply
+  (see [Nucleus segmentation](#nucleus-segmentation)).
+- Ends at fragment files. Clustering, cell typing and other analysis are not included.
 
 ---
 
-## What it produces
-
-Per sample, under `<results root>/<spaceranger_id>_<binstr>/` (e.g. `.../sample1_040um/`).
-The results root and the trimmed-FASTQ folder are set by `output_dir`:
-
-| `output_dir` | trimmed FASTQs (`trim: true`) | results root |
-|---|---|---|
-| set | `<output_dir>/trimmed_fastq/` | `<output_dir>/` |
-| empty (`""`) | `<fastq_folder>/trimmed_fastq/` | the folder the pipeline runs in (`run_pipeline.sh` uses the config's folder) |
-| key absent (configs written before this option) | `fastq_folder` (raw FASTQs in `raw_fastq_folder`) | `fastq_folder` (old layout, kept so finished runs are found in place) |
-
-`fastq_folder` is the input: raw FASTQs with `trim: true`, already-trimmed FASTQs with `trim: false`.
-
-
-| Output | Description |
-|---|---|
-| `outs/possorted_genome_bam.bam` | Space Ranger alignment (STAR) + `barcode_mappings.parquet` |
-| `possorted_genome_bam_deduplicated.bam` + `markdup_stats.txt` | per-spot dedup (`samtools markdup --barcode-tag CB`) |
-| `possorted_genome_bam_deduplicated_fragments2.bed.gz` (+ `.tbi`) | **2 µm** fragment file |
-| `possorted_genome_bam_deduplicated_fragments_040um.bed.gz` (+ `.tbi`) | **40 µm binned** fragment file *(main downstream input)* |
-| `possorted_genome_bam_deduplicated_fragments_CELLS.bed.gz` | cell-level fragments *(only if `run_cells: true`)* |
-| `50M_complexity_curve.txt` | preseq `lc_extrap` on a 50 M-read subsample |
-| `qc_fragspot_stats.txt` + `qc_fragspot_040um.pdf/.png` | fragments-per-spot summary + spatial map |
-
-## Rules (DAG)
-
-```
-[trim*] → spaceranger → deduplicate → fragments_2um → convert_bin → qc_fragspot
-                     ↘ complexity                   ↘ convert_to_cells*
-```
-`*` optional. `trim` runs only when `trim: true`; `convert_to_cells` only when `run_cells: true`.
-
-- **trim** *(optional)* — cutadapt on every raw lane FASTQ (handles lane-split input), writing
-  trimmed FASTQs into `fastq_folder` with lane names preserved. **R1 (barcode + UMI) is never
-  trimmed**: R2 is trimmed alone in a first pass, then pairs are filtered by length only. Adapter
-  set is chosen by `platform` (see below).
-- **spaceranger** — `spaceranger count` (Visium HD, `--custom-bin-size`, `--create-bam`; with a
-  mask, `--custom-segmentation-file` and `--nucleus-expansion-distance-micron`).
-- **complexity** — subsample BAM to 50 M reads (all reads are used when there are fewer than
-  50 M) → `preseq lc_extrap`.
-- **deduplicate** — name-sort → `fixmate -m` → coord-sort → `markdup -r --barcode-tag CB`
-  (same coordinate + different spot barcode is kept; = per-spot dedup).
-- **fragments_2um** — `samtools view -q 30 -d CB | awk` → BED (chrom, start, start+readlen, CB, 1).
-- **convert_bin** — remap 2 µm barcodes → square bins of `bin_size` via `barcode_mappings.parquet`.
-- **convert_to_cells** *(optional)* — remap 2 µm barcodes → cells, keeping barcodes inside a cell.
-- **qc_fragspot** — fragments per in-tissue 40 µm spot: stats + spatial map (`qc_fragspot.py`).
-
-## Requirements
-
-- **Space Ranger 4.0.1** (10x Genomics; not installable with conda) and a 10x reference package
-  (mm10 `refdata-gex-mm10-2020-A` was used).
-- `envs/pipeline.yaml`: snakemake, cutadapt 5.2, fastqc, samtools 1.20 (≥1.17 is required for
-  `markdup --barcode-tag`), bgzip/tabix, preseq 2.0.1, python ≥3.10 with pandas, pyarrow,
-  matplotlib, and bc.
+## Quick start
 
 ```bash
-conda env create -f envs/pipeline.yaml
+# 1. once: get the code and the environment
+git clone https://github.com/chaoyan115/SPACETag_HD-pipeline.git
+conda env create -f SPACETag_HD-pipeline/envs/pipeline.yaml
+conda activate spacetag_hd_pipeline          # Space Ranger 4.0.1 must also be installed
+
+# 2. per sample: a folder with a filled-in config
+mkdir -p /path/to/runs/sample1
+cp SPACETag_HD-pipeline/config_template.yaml /path/to/runs/sample1/config.yaml
+#    edit config.yaml (see "Before you start" and "Configure")
+
+# 3. check (from the sample folder), then submit (from the repository folder)
+cd /path/to/runs/sample1
+snakemake --snakefile /path/to/SPACETag_HD-pipeline/Snakefile --configfile config.yaml --cores 1 -n
+cd /path/to/SPACETag_HD-pipeline
+sbatch run_pipeline.sh /path/to/runs/sample1/config.yaml
 ```
 
-### Site tools
+The dry run (`-n`) lists every step and file without running anything. Fix any error it reports
+before submitting.
 
-Each tool can be set in the config: `cutadapt`, `fastqc`, `spaceranger_setup` (a command that
-puts `spaceranger` on `PATH`, e.g. `module load spaceranger/4.0.1`), `qc_python`. Without a
-setting, the tool is taken from `PATH`. Put these in one site config shared by all samples and pass
-it with `SITE_CONFIG=<yaml>` (it is read before the sample config, which can override it).
+---
+
+## Before you start: what you need
+
+| Item | Notes |
+|---|---|
+| FASTQs (R1 + R2) | Illumina-style names, see [FASTQ requirements](#fastq-requirements) |
+| CytAssist image (`.tif`) | written by the CytAssist instrument for this capture area |
+| H&E microscope image | full resolution, of the same section |
+| Slide serial and capture area | e.g. `H1-XXXXXXX`, `A1`. Take them from the CytAssist image file name and its `run-info.csv` |
+| 10x reference package | e.g. `refdata-gex-mm10-2020-A` (mouse), `refdata-gex-GRCh38-2020-A` (human). Use the full genome, not a masked one |
+| Space Ranger **4.0.1** | from 10x Genomics (not on conda). 3.x refuses Visium HD without a probe set |
+| Software in `envs/pipeline.yaml` | snakemake, cutadapt 5.2, fastqc, samtools ≥1.17, htslib, preseq 2.0.1, python with pandas, pyarrow, matplotlib |
+| Disk space | about **300 GB free** next to the results during deduplication (temporary files), plus the outputs |
+| Optional: nucleus mask | see [Nucleus segmentation](#nucleus-segmentation) |
+
+### FASTQ requirements
+
+- Names: `<sample>_S<n>_L00<lane>_R1_001.fastq.gz` and `..._R2_001.fastq.gz`. The lane part may be
+  absent (`<sample>_S1_R1_001.fastq.gz`). Several lanes per library are fine. Index reads (I1/I2)
+  are not needed.
+- `<sample>` is what you put in `sample:`. Avoid underscores inside it.
+- **R1 must be complete: exactly 43 nt on Illumina** (spatial barcode + UMI). For example, demultiplex
+  with `OverrideCycles Y43;I8;Y<n>`. A shortened R1 is rejected by Space Ranger as an invalid
+  barcode, and nothing else warns you.
+- Keep the FASTQ folder flat (no FASTQs in subfolders), and keep old or renamed copies out of it.
+
+---
 
 ## Configure
 
-One `config.yaml` per sample (copy `config_template.yaml`):
+Copy `config_template.yaml`, the full reference: every setting is commented and tagged
+`[FROM DATA]` (must match your data), `[PATH]`, `[CHOOSE]` or `[DEFAULT]` (change only with a
+reason). A minimal config:
 
 ```yaml
-sample: "LIB1"                 # FASTQ sample prefix (spaceranger --sample); comma-separated to pool libraries
-spaceranger_id: "sample1"      # run id / output-dir stem
+sample: "LIB1"                    # FASTQ name prefix; comma-separated to pool libraries
+spaceranger_id: "sample1"         # any name; must differ between samples
 slide: "H1-XXXXXXX"
-area:  "A1"
-# --- input FASTQs ---
-output_dir: ".../sample1"      # trimmed_fastq/ and sample1_040um/ are made here; "" = see "What it produces"
-fastq_folder: ".../fastqs/raw"  # your FASTQs: raw if trim: true, trimmed if trim: false
-# --- optional in-pipeline trimming ---
-trim: true                     # false = FASTQs are already trimmed (skip cutadapt)
-platform: "illumina"           # illumina | ultima  (selects the cutadapt adapters)
-trim_mode: "r2_only"           # r2_only (default) | legacy_paired (only to reproduce pre-2026-08 libraries)
-r2_min_length: 30              # minimum R2 length after trimming (r2_only mode)
-# r1_min_length: 43            # default 43 for illumina (R1 is exactly 43 nt), 28 for ultima
-# --- images / reference ---
-cytaimage: ".../<CytAssist image>.tif"
-image: ".../<H&E image>.jpg"
-transcriptome: ".../refdata-gex-mm10-2020-A"
-# --- cell segmentation: Space Ranger's built-in unless a mask is given ---
-segmentation_file: ""          # a mask made elsewhere; `image` must be the image it was made on
-nucleus_expansion_um: 20       # barcode-to-nucleus assignment distance
-run_cells: false               # true also emits cell-level fragments
+area: "A1"
+output_dir: "/path/to/runs/sample1"
+fastq_folder: "/path/to/fastqs"   # raw FASTQs if trim: true, already trimmed if trim: false
+trim: true
+platform: "illumina"              # illumina | ultima
+cytaimage: "/path/to/cytassist.tif"
+image: "/path/to/he_image.jpg"
+transcriptome: "/path/to/refdata-gex-mm10-2020-A"
 bin_size: 40
 ```
 
-**Trimming / platform.** Set `trim: true` to trim inside the pipeline; `platform` picks the R2 3′
-adapter set:
-- `illumina` → `CTGTCTCTTATACACATCT`, `AGATCGGAAGAGCGTCGTGTAGGGAAAGAGTGT`, poly-A
-- `ultima`   → `AGATGTGTATAAGAGACAG`, `ACACTCTTTCCCTACACGACGCTCTTCCGATCT`, poly-T
+### Where files go
 
-**Default recipe, `trim_mode: r2_only`.** Two cutadapt passes, so that no trimming option ever
-sees R1:
+| `output_dir` | trimmed FASTQs (`trim: true`) | results |
+|---|---|---|
+| set | `<output_dir>/trimmed_fastq/` | `<output_dir>/<spaceranger_id>_<bin_size>um/` |
+| empty `""` | `<fastq_folder>/trimmed_fastq/` (must be writable) | `<config folder>/<spaceranger_id>_<bin_size>um/` |
 
-1. R2 alone: `-m 0 -q 0,15 -a <adapters>`, plus `--nextseq-trim=20` on Illumina only.
-2. raw R1 + trimmed R2: `-m <r1_min_length>:<r2_min_length>` (default `43:30`), length filter only.
+`<bin_size>` is written with 3 digits, e.g. `sample1_040um/`.
 
-Why two passes: in a paired cutadapt call, `-q` is applied to both reads and `--nextseq-trim` acts
-on each read, so a one-pass recipe 3′-trims R1. Visium HD R1 carries the UMI and the spatial
-barcode, and a shortened R1 is rejected by Space Ranger as an invalid barcode (8.15% of R1 came
-out under 43 nt on a NovaSeq X library with the one-pass recipe). `--nextseq-trim` corrects the
-dark-G artefact of 2-channel Illumina chemistry and is not applied to Ultima reads.
+### Site tools
 
-**`trim_mode: legacy_paired`** is the original one-pass recipe
-(`--minimum-length 28:50 --nextseq-trim=20 -q 0,15`, paired). It is kept only to reproduce
-libraries processed before 2026-08 and should not be used for new data.
+Tools are taken from `PATH`. If your cluster keeps them elsewhere, write one **site config**
+shared by all samples, for example:
 
-The Ultima branch of `r2_only` has not been validated on real data; its R1 minimum defaults to 28.
-If your FASTQs are already trimmed, set `trim: false` (default) and point `fastq_folder` at them.
-Lane-split FASTQs (e.g. `<sample>_S1_L001..L016_R{1,2}_001.fastq.gz`) are handled automatically.
+```yaml
+# site.yaml
+cutadapt: "/opt/envs/trim/bin/cutadapt"
+fastqc: "/opt/envs/trim/bin/fastqc"
+qc_python: "/opt/envs/plot/bin/python"           # python with pandas, pyarrow, matplotlib
+spaceranger_setup: "module load spaceranger/4.0.1" # command that puts spaceranger on PATH
+```
 
-## Nucleus segmentation
+and pass it with `SITE_CONFIG=/path/to/site.yaml`. It is read before the sample config, which can
+override any value.
 
-This pipeline does not segment nuclei, because a good recipe depends strongly on the tissue.
-- **Default:** Space Ranger runs its built-in nucleus segmentation on the H&E `image`
-  (`spaceranger count --nucleus-segmentation`, default true).
-- **Your own mask:** make it with a method checked on your tissue, for example with the companion
-  repository **SPACETag_HD-mouse-brain-segmentation** for mouse brain, and set `segmentation_file: <mask>` and
-  `image: <the exact image the mask was made on>`. Space Ranger then uses the mask instead of its
-  built-in method, and assigns each 2 µm barcode to the closest nucleus within
-  `nucleus_expansion_um` (default 20 µm), so cells are non-overlapping territories with one nucleus
-  each.
+---
 
 ## Run
 
 ```bash
-# from the repository folder, with the pipeline env active (or PIPELINE_ENV=<env> set)
-SITE_CONFIG=/path/to/site.yaml sbatch run_pipeline.sh <ABS/path/to/config.yaml>
+cd SPACETag_HD-pipeline
+SITE_CONFIG=/path/to/site.yaml sbatch run_pipeline.sh /path/to/runs/sample1/config.yaml
 ```
 
-`run_pipeline.sh` runs `snakemake --cores 16 --rerun-incomplete` in the config's folder in one
-16-core / 200 GB / 48 h SLURM allocation (200 GB is the deduplication step's request). Dry-run
-first if you like:
+`run_pipeline.sh` runs Snakemake in the config's folder, in one SLURM job (16 cores, 200 GB,
+48 h). It needs `snakemake` on `PATH`: activate the environment before `sbatch`, or set
+`PIPELINE_ENV=<env name or path>`. Extra Snakemake options go in `SNAKEMAKE_EXTRA`, e.g.
+`SNAKEMAKE_EXTRA="--rerun-triggers mtime"`. Without SLURM, run the same `snakemake` command as the
+dry run, in the sample folder, without `-n` and with `--cores 16`.
+
+**Time and memory, roughly:** Space Ranger about 7 h for 2.5 billion reads on 28 cores, peaking near
+37 GB at any depth; deduplication several hours, requesting 200 GB, with ~300 GB of temporary files.
+
+### Several samples at once
+
+Install the repository once; never copy it per run. Give each sample its own folder with its own
+`config.yaml`, and submit one job per config. The jobs run in parallel:
 
 ```bash
-snakemake --snakefile Snakefile --configfile [site.yaml] <config.yaml> --cores 16 -n
-```
-
-## Several samples
-
-The repository is installed once and never copied per run. Each sample needs only its own
-`config.yaml`, in its own folder, and is submitted as its own SLURM job, so samples run in
-parallel on separate nodes:
-
-```bash
-for c in /path/to/run/*/config.yaml; do
-    sbatch run_pipeline.sh "$c"
+for c in /path/to/runs/*/config.yaml; do
+    SITE_CONFIG=/path/to/site.yaml sbatch run_pipeline.sh "$c"
 done
 ```
 
-- **One config per folder.** Snakemake runs in the config's folder and locks it, so two configs in
-  one folder cannot run at the same time.
-- Samples may share `output_dir` or `fastq_folder`: each gets its own results folder
-  (`<spaceranger_id>_<bin>um/`) and its own trimming marker, and the trimmed FASTQs keep their
-  sample names.
-- Give every config a different `spaceranger_id`. Do not let two configs trim the same library at
-  once: trim it in one, and give the other `trim: false` with `fastq_folder` pointing at the first
-  one's `trimmed_fastq/`.
+- **One config per folder**: Snakemake locks the folder it runs in.
+- **A different `spaceranger_id` per config.**
+- Samples may share `output_dir` or `fastq_folder`; each has its own results folder and its own
+  trimming marker.
+- Do not let two configs trim the same library at the same time. Trim it in one; in the other set
+  `trim: false` and point `fastq_folder` at the first one's `trimmed_fastq/`. (For example, one run
+  with Space Ranger's segmentation and one with your own mask.)
 
-## What is not in this repository
+### If something goes wrong
 
-Downstream analysis: building the per-cell chromatin matrix from the cell-level fragments,
-clustering, cell typing and spatial smoothing. This repository ends at fragment files.
+- **Logs:** `snakemake_<jobid>.out/.err` in the folder you submitted from; per-step detail in
+  `<config folder>/.snakemake/log/`.
+- **Resume:** submit the same config again. Finished steps are skipped and incomplete ones redone.
+- **"Directory cannot be locked":** a previous run was killed. If nothing is running on that
+  folder, run the dry-run command there with `--unlock` instead of `-n`, then resubmit.
+- **After updating this pipeline**, Snakemake may want to redo finished runs because the code
+  changed. To rerun only what is missing, submit with `SNAKEMAKE_EXTRA="--rerun-triggers mtime"`.
 
-## Notes
+---
 
-- The pipeline does **not** branch on single- vs paired-end: Space Ranger always ingests
-  R1 = barcode / R2 = genomic. Only R2 is genomic, so fragment/insert size is **not** measurable
-  (NucleosomeSignal / FragmentHistogram N/A) regardless of instrument.
-- `deduplicate` runs `fixmate -m` unconditionally (needed for PE BAMs; a no-op otherwise).
+## Outputs
+
+In `<results>/` (see [Where files go](#where-files-go)):
+
+| File | What it is |
+|---|---|
+| `outs/` | the standard Space Ranger output (BAM, `barcode_mappings.parquet`, binned outputs, web summary) |
+| `possorted_genome_bam_deduplicated.bam` | BAM after removing duplicates within each 2 µm barcode |
+| `markdup_stats.txt` | duplicate statistics from `samtools markdup` |
+| `possorted_genome_bam_deduplicated_fragments2.bed.gz` (+ `.tbi`) | **2 µm** fragment file |
+| `possorted_genome_bam_deduplicated_fragments_<bin_size>um.bed.gz` (+ `.tbi`) | fragments re-labelled to `bin_size` bins |
+| `possorted_genome_bam_deduplicated_fragments_CELLS.bed.gz` (+ `.tbi`) | fragments re-labelled to cells (only with `run_cells: true`) |
+| `qc_fragspot_stats.txt`, `qc_fragspot_<bin_size>um.pdf/.png` | fragments per in-tissue bin: summary and spatial map |
+| `50M_complexity_curve.txt` | preseq complexity curve (see below) |
+
+**Fragment files** have five tab-separated columns: chromosome, start, end, barcode (2 µm barcode,
+bin or cell), count (always 1). Only reads with MAPQ ≥ 30 and a spatial barcode are kept; no
+blacklist is applied. `start` is the read's leftmost position as reported in the BAM (1-based) and
+`end` is start + read length. R2 is the only genomic read, so true fragment length is not known.
+
+**Read the numbers with care:**
+- The fragment totals differ between the deduplicated BAM, the 2 µm file (MAPQ ≥ 30) and the binned
+  or in-tissue counts. Say which one you report.
+- `50M_complexity_curve.txt` runs preseq on the raw BAM, which ignores spatial barcodes. Reads from
+  different spots at the same position count as duplicates there, so it **underestimates**
+  complexity.
+
+---
+
+## Nucleus segmentation
+
+This pipeline does not segment nuclei, because a good recipe depends strongly on the tissue.
+
+- **Default:** Space Ranger runs its built-in nucleus segmentation on the H&E `image`.
+- **Your own mask:** make it with a method checked on your tissue and set
+  `segmentation_file: <mask>` and `image: <the exact image the mask was made on>`. For mouse brain,
+  the companion repository **SPACETag_HD-mouse-brain-segmentation** writes both files.
+
+Either way, Space Ranger assigns each 2 µm barcode to the closest nucleus within
+`nucleus_expansion_um` (default 20 µm; with the built-in segmentation Space Ranger uses its own
+default), so cells are non-overlapping territories with one nucleus each. Space Ranger's
+`segmented_outputs` matrix is gene-expression style; for per-cell chromatin use the `CELLS`
+fragment file (`run_cells: true`).
+
+---
+
+## Details
+
+### Steps
+
+```
+[trim] → spaceranger → deduplicate → fragments_2um → convert_bin → qc_fragspot
+                    ↘ complexity                   ↘ convert_to_cells
+```
+`trim` runs only with `trim: true`; `convert_to_cells` only with `run_cells: true`.
+
+- **trim**: cutadapt on each raw lane FASTQ of the sample, written to `trimmed_fastq/` with the
+  same names (recipe below).
+- **spaceranger**: `spaceranger count` with `--custom-bin-size <bin_size>` and `--create-bam`;
+  with a mask, also `--custom-segmentation-file` and `--nucleus-expansion-distance-micron`.
+- **complexity**: BAM subsampled to 50 M reads (all reads if fewer), then `preseq lc_extrap`.
+- **deduplicate**: name-sort → `samtools fixmate -m` → coordinate-sort →
+  `samtools markdup -r --barcode-tag CB`. Reads at the same position with different spatial
+  barcodes are both kept. The first three steps are kept on purpose: running `markdup` directly on
+  the coordinate-sorted BAM gives the same duplicate count but a slightly different set of
+  surviving reads.
+- **fragments_2um**: `samtools view -q 30 -d CB` → fragment file.
+- **convert_bin / convert_to_cells**: re-label 2 µm barcodes to `bin_size` bins or to cells using
+  `barcode_mappings.parquet` (reads outside any cell are dropped from the CELLS file).
+- **qc_fragspot**: fragments per in-tissue bin, summary and map (`scripts/qc_fragspot.py`).
+
+### Trimming recipe
+
+R1 is the spatial barcode + UMI and is **never trimmed**. A single paired cutadapt call cannot
+guarantee that: `-q` applies to both reads and `--nextseq-trim` to each read, and in one test that
+recipe left 8.15% of R1 shorter than 43 nt. So trimming runs in two passes:
+
+1. R2 alone: adapters + `-q 0,15` (+ `--nextseq-trim=20` on Illumina), keeping every read (`-m 0`)
+   so R1 and R2 stay in step.
+2. Raw R1 + trimmed R2: length filter only, `-m <r1_min_length>:<r2_min_length>` (default
+   `43:30`). Reads shorter than about 25 nt map poorly; there is no upper limit because the longest
+   reads map best.
+
+| `platform` | R2 adapters | `--nextseq-trim` | R1 minimum |
+|---|---|---|---|
+| `illumina` | `CTGTCTCTTATACACATCT`, `AGATCGGAAGAGCGTCGTGTAGGGAAAGAGTGT`, poly-A | yes (2-colour dark-G correction) | 43 |
+| `ultima` | `AGATGTGTATAAGAGACAG`, `ACACTCTTTCCCTACACGACGCTCTTCCGATCT`, poly-T | no (flow-based, no dark-G) | 28 |
+
+In-pipeline trimming of Ultima data has not been validated on real data yet: check your R1 length
+and set `r1_min_length` to match. `trim_mode: legacy_paired` reproduces the old one-pass recipe for
+libraries processed with it; do not use it for new data.
+
+### Configs written before `output_dir` existed
+
+A config with no `output_dir` line keeps the old layout: trimmed FASTQs and results both under
+`fastq_folder`, raw FASTQs in `raw_fastq_folder`. This keeps finished runs where they are. New
+configs should use `output_dir`.
+
+---
+
+## Contact
+
+Chao Yan, New York Genome Center (chaoyan115@gmail.com). Questions and problems: open a GitHub
+issue or email.
+
+## Citation
+
+Manuscript in preparation. Until then, please cite this repository.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

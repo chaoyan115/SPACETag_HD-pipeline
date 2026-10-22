@@ -17,6 +17,7 @@
 #   - set PIPELINE_ENV=<env name or path> to activate it here with micromamba or conda.
 # Site tools: set SITE_CONFIG=<yaml> to add a site config (cutadapt, fastqc, qc_python,
 #   spaceranger_setup) read before the sample config, so the sample config can override it.
+# Extra snakemake options: SNAKEMAKE_EXTRA="..." (e.g. "--rerun-triggers mtime").
 # Memory: 200 GB is the largest request (deduplicate); Space Ranger HD itself peaks near 37 GB.
 set -euo pipefail
 
@@ -54,4 +55,5 @@ snakemake \
     --configfile "${CONFIGS[@]}" \
     --cores 16 \
     --printshellcmds \
-    --rerun-incomplete
+    --rerun-incomplete \
+    ${SNAKEMAKE_EXTRA:-}
