@@ -1,0 +1,16 @@
+# Test config, filled in by test/run_test.sh (do not edit @...@ by hand).
+sample: "hdtest"
+spaceranger_id: "@ID@"
+slide: "H1-GKD9YZT"
+area: "A1"
+output_dir: "@WORK@/@ID@"
+fastq_folder: "@DATA@/fastqs"
+trim: true
+platform: "illumina"
+cytaimage: "@DATA@/images/cytassist_A1.tif"
+image: "@DATA@/images/he_halfres.jpg"
+transcriptome: "@DATA@/reference/mm10_chr19"
+segmentation_file: "@MASK@"
+nucleus_expansion_um: 20
+run_cells: true
+bin_size: 40

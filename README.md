@@ -35,6 +35,9 @@ sbatch run_pipeline.sh /path/to/runs/sample1/config.yaml
 The dry run (`-n`) lists every step and file without running anything. Fix any error it reports
 before submitting.
 
+**First time on a new system:** run the end-to-end test on the small test data set first
+(`test/README.md`).
+
 ---
 
 ## Before you start: what you need
