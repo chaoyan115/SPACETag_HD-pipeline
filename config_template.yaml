@@ -1,42 +1,122 @@
 # SPACE-Tag-HD pipeline config. Copy into the sample directory and fill in.
-sample: ""             # FASTQ sample prefix (= spaceranger --sample); comma-separated to pool libraries
-spaceranger_id: ""     # run id / output-dir stem
-slide: ""              # Visium HD slide serial, e.g. H1-XXXXXXX
-area: ""               # capture area, e.g. A1
+# HOW TO READ THE TAGS on each setting:
+#   [FROM DATA] fixed by your sample: must match the FASTQ names, the slide, or the sequencer exactly.
+#   [PATH]      where an input file or folder is on your system.
+#   [CHOOSE]    your decision; any valid value works (names, what to run).
+#   [DEFAULT]   recommended value; change only with a reason.
+#
+# GENERAL
+#   One config = one Space Ranger run. Run with
+#   sbatch run_pipeline.sh <abs/path/config.yaml>   (see run_pipeline.sh for environment settings).
+#   Several samples: one config per folder, one sbatch per config; they run in parallel. Each config
+#   needs its own spaceranger_id. Samples may share output_dir / fastq_folder (see README).
+#   A run with Space Ranger's segmentation and one with your own mask need two configs; the second uses
+#   trim: false and points fastq_folder at the first run's trimmed_fastq/ (start it only after
+#   that folder's .trim_complete exists).
+#
+# FOLDER LAYOUT (set by output_dir):
+#   output_dir set:    trimmed FASTQs -> <output_dir>/trimmed_fastq/
+#                      all results    -> <output_dir>/<spaceranger_id>_<bin_size, 3 digits>um/
+#   output_dir empty:  trimmed FASTQs -> <fastq_folder>/trimmed_fastq/
+#                      all results    -> <config folder>/<spaceranger_id>_<bin_size, 3 digits>um/
+#   trim: false:       FASTQs are used as they are from fastq_folder; results as above.
+#   (A config with no output_dir line at all uses the old layout: fastq_folder = trimmed FASTQs and
+#   results, raw_fastq_folder = raw FASTQs.)
+#
+# SAMPLE / SLIDE
+#   slide and area: take them from the CytAssist image file name and its run-info.csv, which record
+#   what was actually loaded in each capture area.
+
+sample: ""             # [FROM DATA] the <sample> part of the FASTQ names (= spaceranger --sample); comma-separated to pool libraries
+spaceranger_id: ""     # [CHOOSE] run id / output-dir stem
+slide: ""              # [FROM DATA] Visium HD slide serial (on the slide and in the CytAssist file name), e.g. H1-XXXXXXX
+area: ""               # [FROM DATA] capture area this library was on, e.g. A1
 
 # --- input FASTQs ---
-fastq_folder: ""       # trimmed FASTQs that Space Ranger reads; the trim rule writes here if trim: true
+# FILE NAMES (Illumina demux naming, as Space Ranger expects):
+#   <sample>_S<n>_L00<lane>_R1_001.fastq.gz  and  <sample>_S<n>_L00<lane>_R2_001.fastq.gz
+#   - <sample> = `sample:` above. Hyphens are fine; avoid underscores inside the name, because
+#     Space Ranger splits the file name on them.
+#   - _S<n> is required, any number. The lane part _L00x may be absent (--no-lane-splitting names
+#     such as LIB1_S1_R1_001.fastq.gz are accepted). Several lanes per library are fine.
+#   - Must end _R1_001 / _R2_001 and be gzipped (.fastq.gz); the trim rule globs only that.
+#   - I1/I2 index FASTQs are not needed.
+# FOLDERS:
+#   - fastq_folder holds your FASTQs: raw if trim: true, already TRIMMED if trim: false.
+#   - trim: true writes trimmed copies (same names) to trimmed_fastq/ (see FOLDER LAYOUT). With
+#     output_dir empty that is inside fastq_folder, which must then be writable.
+#   - Keep the FASTQ folder flat. Space Ranger searches <that folder>/*/ FIRST and ignores the top level
+#     if any subfolder holds a matching FASTQ.
+#   - The trim glob <sample>_*_R1_001.fastq.gz also catches look-alikes (LIB1_old_S3_...). Keep
+#     stale or renamed copies out of fastq_folder.
+# READ CONTENT:
+#   - R1 = spatial barcode + UMI, exactly 43 nt on Illumina (e.g. demux with OverrideCycles Y43;I8;Y<n>).
+#     R1 must be complete and is never trimmed. R2 = genomic read, any length; pairs with R2 shorter
+#     than r2_min_length are dropped. R1/R2 in the same read order, as demux writes them.
+#   - No step checks R1 == 43 nt yet: a wrong R1 cycle count only shows up as a lower Valid Barcodes rate.
+#   - Ultima: set platform: ultima (Ultima adapters, no --nextseq-trim, R1 minimum relaxed to 28).
+output_dir: ""         # [PATH] where trimmed FASTQs and all results go; empty = see FOLDER LAYOUT
+fastq_folder: ""       # [PATH] folder with your FASTQs: raw if trim: true, already trimmed if trim: false
 
 # --- optional in-pipeline trimming ---
-trim: false            # true = run cutadapt on raw FASTQs before Space Ranger; false = FASTQs already trimmed
-platform: "illumina"   # illumina | ultima  (selects the cutadapt R2 adapter set; only used when trim: true)
-trim_mode: "r2_only"   # r2_only = R1 never trimmed (default) | legacy_paired = pre-2026-08 one-pass recipe
-r2_min_length: 30      # minimum R2 length after trimming (r2_only mode)
-raw_fastq_folder: ""   # raw (untrimmed) lane FASTQs; required only when trim: true
+# TRIMMING (see the "Trimming recipe" comment in the Snakefile)
+#   R1 is never trimmed. R2: adapters + quality, then pairs with R2 < r2_min_length are dropped.
+#   Reads shorter than ~25 nt map poorly; 30 keeps most reads at high unique mapping. There is no R2
+#   maximum, because the longest reads map best.
+#   legacy_paired exists only to reproduce older libraries; it also 3'-trims R1, which turns those reads
+#   into invalid barcodes. Do not use it for new data.
+trim: false            # [CHOOSE] true = run cutadapt on raw FASTQs before Space Ranger; false = FASTQs already trimmed
+platform: "illumina"   # [FROM DATA] sequencer that made the FASTQs: illumina | ultima  (selects the cutadapt R2 adapter set; only used when trim: true)
+trim_mode: "r2_only"   # [DEFAULT] r2_only = R1 never trimmed (default) | legacy_paired = old one-pass recipe
+r2_min_length: 30      # [DEFAULT] minimum R2 length after trimming (r2_only mode)
 
 # --- images / reference ---
-cytaimage: ""          # CytAssist image
-image: ""              # microscope H&E image. Ignored when segment: true (the segmentation rule writes it)
-transcriptome: "/gpfs/commons/home/cyan/genome/refdata-gex-mm10-2020-A"   # 10x reference package (mm10 here)
+#   cytaimage: the CytAssist .tif written by the instrument. Space Ranger aligns HD to it.
+#   image: the full-resolution microscope H&E. With segmentation_file it must be the image the mask was
+#     made on. The --image choice does not change 2 um binning.
+#   transcriptome: a 10x reference package of the FULL genome (no hard-masking); apply MAPQ and blacklist
+#     filters downstream instead. E.g. refdata-gex-mm10-2020-A (mouse), refdata-gex-GRCh38-2020-A (human).
+#   Space Ranger 4.0.1 was used (set spaceranger_setup below). 3.x refuses HD without --probe-set; other
+#     4.x versions are untested here.
+cytaimage: ""          # [PATH] CytAssist image of this capture area
+image: ""              # [PATH] microscope H&E image of this section
+transcriptome: ""      # [PATH] 10x reference package for the species, e.g. .../refdata-gex-mm10-2020-A
 
-# --- cell segmentation: choose ONE of the two, or neither ---
-segmentation_file: ""  # a nucleus mask you already have (uint32 .npy/.tif); `image` must be the image it was made on
-segment: false         # true = make the mask here. MOUSE BRAIN ONLY (Cellpose-SAM preset); needs a GPU
-segmentation:
-  preset: "mouse_brain"   # the only preset; chosen on mouse brain H&E, not validated for other tissues
-  he_image: ""            # .ims pyramid, or a full-resolution .jpg/.png/.tif
-  ims_level: 1            # .ims only: pyramid level to segment (1 = half resolution, ~0.34 um/px)
-  downsample: 2           # non-.ims only: integer downsampling factor applied before segmentation
-  # mpp_um: 0.172         # non-.ims only: um/px of he_image, recorded in the metadata
-  # outdir: ""            # default: <fastq_folder>/<spaceranger_id>_nuclei_segmentation
-nucleus_expansion_um: 20  # each 2 um barcode goes to the closest nucleus within this distance
-run_cells: false          # true also emits cell-level fragments (needs a segmentation)
+# --- cell segmentation (this pipeline does not segment; recipes depend on the tissue) ---
+#   default (segmentation_file empty): Space Ranger's built-in nucleus segmentation runs on the H&E
+#     `image`. nucleus_expansion_um is NOT passed in this case; Space Ranger uses its own default.
+#   segmentation_file: a nucleus mask made elsewhere (mouse brain: SPACETag_HD-mouse-brain-segmentation) with a method
+#     checked on your tissue. Space Ranger uses it instead of its built-in method, and `image` must be
+#     the exact image the mask was made on.
+#   nucleus_expansion_um: Space Ranger assigns each 2 um bin to the nearest nucleus up to this distance
+#   (Voronoi with a cap, cells do not overlap).
+#   Space Ranger's segmented_outputs .h5 holds RNA-style counts, NOT chromatin; build per-cell chromatin
+#   objects from the CELLS fragments (run_cells: true).
+segmentation_file: ""  # [PATH] optional nucleus mask (uint32 .npy/.tif); `image` must be the image it was made on
+nucleus_expansion_um: 20  # [DEFAULT] each 2 um barcode goes to the closest nucleus within this distance
+run_cells: false          # [CHOOSE] true also emits cell-level fragments (built-in or supplied mask)
 
-bin_size: 40              # output bin size in um (passed to Space Ranger as --custom-bin-size)
+# BINS
+#   Space Ranger always writes 2, 8 and 16 um; bin_size adds ONE custom size, and convert_bin only makes
+#   fragments for that size. Coarser bins can also be derived from the 2 um fragments by integer division
+#   of the bin row/col in the barcode (s_002um_<row>_<col>-1).
+#
+# OUTPUT NOTES
+#   - 2 um fragments (fragments_2um): chrom, POS, POS+len(SEQ), CB, 1 after samtools view -q 30 -d CB.
+#     No blacklist is applied here.
+#   - Fragment totals differ by step (markdup output, MAPQ-filtered 2 um bed, in-tissue bins); label which
+#     one you report.
+#   - 50M_complexity_curve.txt is preseq on the raw BAM and ignores barcodes, so it underestimates
+#     complexity for spatial data.
+#   - Dedup writes ~300 GB of temp files next to the results; the results folder needs that much free space.
+#
+# RESOURCES: Space Ranger HD peaks at ~37 GB RAM regardless of depth (it tracks the bin lattice, not reads).
 
-# --- site tools (optional). Leave out to use the NYGC defaults or, elsewhere, whatever is on PATH ---
+bin_size: 40              # [CHOOSE] output bin size in um (passed to Space Ranger as --custom-bin-size)
+
+# --- site tools (optional). Default: taken from PATH. Better kept in a separate site config, used for
+# --- every sample (run_pipeline.sh: SITE_CONFIG=<yaml>), than repeated in each sample config.
 # cutadapt: "cutadapt"
 # fastqc: "fastqc"
-# spaceranger_setup: "module load spaceranger/4.0.1"   # command that puts spaceranger on PATH
+# spaceranger_setup: "module load spaceranger/4.0.1"   # command that puts spaceranger on PATH ("true" = already on PATH)
 # qc_python: "python3"         # python with pandas, pyarrow, matplotlib
-# cellpose_python: "python3"   # python with cellpose 4, torch, h5py, pillow, matplotlib
