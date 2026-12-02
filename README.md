@@ -8,7 +8,9 @@ generation, a library complexity curve and a fragments-per-bin QC map.
 - Works for **Illumina** and **Ultima** data (R1 = spatial barcode, R2 = genomic read).
 - Does **not** segment nuclei: Space Ranger's built-in segmentation is used, or a mask you supply
   (see [Nucleus segmentation](#nucleus-segmentation)).
-- Ends at fragment files. Clustering, cell typing and other analysis are not included.
+- Ends at fragment files. Clustering, cell typing and other analysis are not included. The nucleus
+  segmentation and cell typing of mouse brain sections used in the manuscript are in
+  [SPACE-Tag-HD-Brain_typing](https://github.com/chaoyan115/SPACE-Tag-HD-Brain_typing).
 
 ---
 
@@ -198,7 +200,8 @@ This pipeline does not segment nuclei, because a good recipe depends strongly on
 - **Default:** Space Ranger runs its built-in nucleus segmentation on the H&E `image`.
 - **Your own mask:** make it with a method checked on your tissue and set
   `segmentation_file: <mask>` and `image: <the exact image the mask was made on>`. For mouse brain,
-  the companion repository **SPACETag_HD-mouse-brain-segmentation** writes both files.
+  `segmentation/` in [SPACE-Tag-HD-Brain_typing](https://github.com/chaoyan115/SPACE-Tag-HD-Brain_typing)
+  writes both files.
 
 Either way, Space Ranger assigns each 2 µm barcode to the closest nucleus within
 `nucleus_expansion_um` (default 20 µm; with the built-in segmentation Space Ranger uses its own
